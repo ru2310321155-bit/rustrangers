@@ -44,13 +44,13 @@ export default function App() {
     const root = document.documentElement;
     if (theme === 'dark') {
       root.classList.add('dark');
-      root.style.backgroundColor = '#0b0d11';
-      root.style.color = '#f3f4f6';
+      root.style.backgroundColor = '#141618';
+      root.style.color = '#FFF6EE';
       root.style.colorScheme = 'dark';
     } else {
       root.classList.remove('dark');
-      root.style.backgroundColor = '#faf9f7';
-      root.style.color = '#14171f';
+      root.style.backgroundColor = '#FAF4EE';
+      root.style.color = '#1E2428';
       root.style.colorScheme = 'light';
     }
     localStorage.setItem(THEME_STORAGE_KEY, theme);
@@ -105,7 +105,7 @@ export default function App() {
   const inLobbyOrInfo = activePage !== 'chat' || socket.phase === 'lobby';
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[#faf9f7] dark:bg-[#0b0d11] text-zinc-900 dark:text-zinc-100">
+    <div className="min-h-dvh flex flex-col bg-[#FAF4EE] dark:bg-[#141618] text-[#1E2428] dark:text-[#FFF6EE]">
       <Header
         phase={socket.phase}
         activePage={activePage}
