@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Flag, Loader2, RefreshCw, Send, ShieldAlert, UserCheck, UserPlus, X } from 'lucide-react';
-import type { FriendRequestState } from '../hooks/useRustrangersSocket';
+import { Flag, Loader2, Send, ShieldAlert, SkipForward, SmilePlus, X } from 'lucide-react';
 import type { ChatMessage, ChatPhase, MatchInfo, ServerStats } from '../types/chat';
 
 interface ChatWorkspaceProps {
@@ -10,23 +9,13 @@ interface ChatWorkspaceProps {
   matchInfo: MatchInfo | null;
   messages: ChatMessage[];
   isPeerTyping: boolean;
-  progress: {
-    myCount: number;
-    peerCount: number;
-    threshold: number;
-    friendUnlocked: boolean;
-  };
-  friendRequestState: FriendRequestState;
-  incomingFriendAlias: string;
-  myAlias: string;
   errorBanner: string | null;
   onCancelSearch: () => void;
   onSendMessage: (text: string) => boolean;
   onSendTyping: (isTyping: boolean) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
   onNextStranger: () => void;
   onLeaveToLobby: () => void;
-  onRequestFriend: (alias: string) => void;
-  onRespondFriend: (accept: boolean, alias: string) => void;
   onSubmitReport: (reason: string, details: string) => void;
 }
 
@@ -37,6 +26,8 @@ const REPORT_REASONS = [
   'Inappropriate or explicit content',
 ];
 
+const QUICK_REACTIONS = ['❤️', '😂', '👍'];
+
 export function ChatWorkspace({
   phase,
   wsConnected,
@@ -44,18 +35,13 @@ export function ChatWorkspace({
   matchInfo,
   messages,
   isPeerTyping,
-  progress,
-  friendRequestState,
-  incomingFriendAlias,
-  myAlias,
   errorBanner,
   onCancelSearch,
   onSendMessage,
   onSendTyping,
+  onToggleReaction,
   onNextStranger,
   onLeaveToLobby,
-  onRequestFriend,
-  onRespondFriend,
   onSubmitReport,
 }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState('');
@@ -63,6 +49,7 @@ export function ChatWorkspace({
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
   const [reportDetails, setReportDetails] = useState('');
+  const [openPickerForId, setOpenPickerForId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
@@ -76,6 +63,7 @@ export function ChatWorkspace({
   useEffect(() => {
     if (phase === 'chatting') {
       setConfirmNext(false);
+      setOpenPickerForId(null);
       textareaRef.current?.focus();
     }
   }, [phase, matchInfo?.roomId]);
@@ -83,6 +71,10 @@ export function ChatWorkspace({
   useEffect(() => {
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape' && !reportOpen) {
+        if (openPickerForId) {
+          setOpenPickerForId(null);
+          return;
+        }
         if (phase === 'chatting') {
           if (confirmNext) {
             onNextStranger();
@@ -97,7 +89,7 @@ export function ChatWorkspace({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [confirmNext, onNextStranger, phase, reportOpen]);
+  }, [confirmNext, onNextStranger, openPickerForId, phase, reportOpen]);
 
   const emitTypingStop = () => {
     if (typingTimeoutRef.current) {
@@ -195,8 +187,8 @@ export function ChatWorkspace({
           </div>
 
           <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
-            Real-time WebSocket matchmaking is active. Open a second browser tab with compatible
-            settings to test live two-person chat right away.
+            Real-time WebSocket matchmaking is active. Open a second browser tab to test live
+            two-person chat right away.
           </p>
 
           <div className="pt-2">
@@ -213,231 +205,264 @@ export function ChatWorkspace({
     );
   }
 
-  const remainingMine = Math.max(0, progress.threshold - progress.myCount);
-  const remainingPeer = Math.max(0, progress.threshold - progress.peerCount);
-  const messagesNeeded = Math.max(remainingMine, remainingPeer);
+  const isLiveConnected = phase === 'chatting' && wsConnected;
 
   return (
-    <main className="mx-auto max-w-4xl px-4 sm:px-6 py-6 flex flex-col h-[calc(100vh-73px)] min-h-[540px]">
-      {/* Workspace Header Bar */}
-      <div className="rounded-t-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131720] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1 min-w-0">
-          <div className="flex items-center gap-2.5">
+    <main className="mx-auto max-w-4xl w-full px-4 sm:px-6 py-6 flex flex-col h-[calc(100vh-73px)] min-h-[540px]">
+      {/* Chat Box Container matching Image 1 & Image 2 structure in rustrangers theme */}
+      <div className="flex flex-col flex-1 min-h-0 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#11151d] overflow-hidden shadow-sm">
+        {/* Header Bar (Image 1 style) */}
+        <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <span
               className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-                phase === 'chatting' && wsConnected
+                isLiveConnected
                   ? 'bg-emerald-500'
                   : 'bg-zinc-400 dark:bg-zinc-600'
               }`}
               aria-hidden="true"
             />
             <h1 className="font-display text-base font-bold text-zinc-900 dark:text-zinc-50 truncate">
-              {phase === 'chatting'
-                ? matchInfo?.isFriendRoom
-                  ? `Chatting with ${matchInfo.friendAlias || 'Saved Friend'}`
-                  : 'Connected with Stranger'
-                : 'Conversation Ended'}
+              Stranger Chat
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-            <span>{wsConnected ? 'Live ephemeral room' : 'Reconnecting...'}</span>
-            {!matchInfo?.isFriendRoom && phase === 'chatting' && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  {progress.friendUnlocked
-                    ? 'Add Friend unlocked'
-                    : `Friend unlock in ${messagesNeeded} more msg${messagesNeeded === 1 ? '' : 's'} each`}
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {!matchInfo?.isFriendRoom && phase === 'chatting' && (
-            <>
-              {friendRequestState === 'confirmed' ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
-                  <UserCheck className="w-4 h-4" />
-                  <span>Friends Saved</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!progress.friendUnlocked || friendRequestState === 'sent' || friendRequestState === 'incoming'}
-                  onClick={() => onRequestFriend(myAlias)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>
-                    {friendRequestState === 'sent' ? 'Request Sent' : 'Add Friend'}
-                  </span>
-                </button>
-              )}
-            </>
-          )}
-
-          {phase === 'chatting' && (
-            <button
-              type="button"
-              onClick={() => setReportOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:border-red-400 hover:text-red-700 dark:hover:text-red-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Flag className="w-3.5 h-3.5" />
-              <span>Report</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleNextClick}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-orange-700 hover:bg-orange-800 dark:bg-orange-600 dark:hover:bg-orange-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>
-              {phase === 'ended'
-                ? 'New Stranger'
-                : confirmNext
-                  ? 'Confirm Next?'
-                  : 'Next Stranger'}
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* Incoming Friend Request Banner */}
-      {friendRequestState === 'incoming' && phase === 'chatting' && (
-        <div className="border-x border-b border-zinc-200 dark:border-zinc-800 bg-orange-50 dark:bg-orange-950/30 px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs sm:text-sm font-medium text-zinc-900 dark:text-zinc-100">
-            <strong>{incomingFriendAlias || 'Stranger'}</strong> wants to add you as a local friend
-            for future direct chats.
-          </p>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onRespondFriend(true, myAlias)}
-              className="px-3.5 py-1.5 text-xs font-semibold rounded-md bg-orange-700 hover:bg-orange-800 text-white transition-colors cursor-pointer"
-            >
-              Accept
-            </button>
-            <button
-              type="button"
-              onClick={() => onRespondFriend(false, myAlias)}
-              className="px-3.5 py-1.5 text-xs font-semibold rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-            >
-              Decline
-            </button>
-          </div>
-        </div>
-      )}
-
-      {errorBanner && (
-        <div className="border-x border-b border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-2.5 text-xs text-red-800 dark:text-red-200">
-          {errorBanner}
-        </div>
-      )}
-
-      {/* Message Stream */}
-      <div className="flex-1 overflow-y-auto border-x border-zinc-200 dark:border-zinc-800 bg-[#faf9f7] dark:bg-[#0b0d11] px-4 sm:px-6 py-5 space-y-4">
-        {messages.map((msg) => {
-          if (msg.sender === 'system') {
-            return (
-              <div key={msg.id} className="py-1 text-center">
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">{msg.text}</span>
-              </div>
-            );
-          }
-
-          const isMe = msg.sender === 'me';
-          const timeStr = new Date(msg.timestamp).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          });
-
-          return (
-            <div
-              key={msg.id}
-              className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
-            >
-              <div className="flex items-center gap-2 mb-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                <span className="font-semibold">
-                  {isMe ? 'You' : matchInfo?.isFriendRoom ? matchInfo.friendAlias || 'Friend' : 'Stranger'}
-                </span>
-                <span className="font-mono tabular-nums">{timeStr}</span>
-              </div>
-              <div
-                className={`max-w-[82%] sm:max-w-[70%] rounded-xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                  isMe
-                    ? 'bg-orange-700 dark:bg-orange-600 text-white'
-                    : 'bg-white dark:bg-[#151923] text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800'
-                }`}
+          <div className="flex items-center gap-4 shrink-0">
+            {phase === 'chatting' && (
+              <button
+                type="button"
+                onClick={() => setReportOpen(true)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-red-700 dark:hover:text-red-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {msg.text}
-              </div>
-            </div>
-          );
-        })}
+                <Flag className="w-3.5 h-3.5" />
+                <span>Report</span>
+              </button>
+            )}
 
-        {isPeerTyping && phase === 'chatting' && (
-          <div className="text-xs text-zinc-500 dark:text-zinc-400 italic">
-            Stranger is typing...
+            <span
+              className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                isLiveConnected
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              {phase === 'chatting'
+                ? wsConnected
+                  ? 'Connected'
+                  : 'Reconnecting...'
+                : 'Disconnected'}
+            </span>
+          </div>
+        </div>
+
+        {errorBanner && (
+          <div className="border-b border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-5 py-2.5 text-xs text-red-800 dark:text-red-200 shrink-0">
+            {errorBanner}
           </div>
         )}
 
-        <div ref={messagesEndRef} />
-      </div>
+        {/* Message Stream (Image 1 bubble & metadata style) */}
+        <div className="flex-1 overflow-y-auto bg-[#faf9f7] dark:bg-[#0e121a] px-4 sm:px-6 py-5 space-y-5">
+          {messages.map((msg) => {
+            if (msg.sender === 'system') {
+              return (
+                <div key={msg.id} className="py-1 text-center">
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                    {msg.text}
+                  </span>
+                </div>
+              );
+            }
 
-      {/* Bottom Composer or Ended Bar */}
-      {phase === 'chatting' ? (
-        <form
-          onSubmit={handleFormSubmit}
-          className="rounded-b-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131720] p-3 sm:p-4 flex items-end gap-3"
-        >
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            maxLength={2000}
-            value={draft}
-            onChange={(e) => handleDraftChange(e.target.value)}
-            onKeyDown={handleTextareaKeyDown}
-            placeholder="Write a message in Bangla or English... (Enter to send)"
-            className="flex-1 min-w-0 resize-none rounded-lg border border-zinc-200 dark:border-zinc-700 bg-[#faf9f7] dark:bg-[#0b0d11] px-3.5 py-2.5 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-orange-700 dark:focus:border-orange-500 max-h-32"
-          />
+            const isMe = msg.sender === 'me';
+            const timeStr = new Date(msg.timestamp).toLocaleTimeString([], {
+              hour: 'numeric',
+              minute: '2-digit',
+            });
+            const reactionEntries = Object.entries(msg.reactions ?? {});
 
-          <button
-            type="submit"
-            disabled={!draft.trim()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-orange-700 hover:bg-orange-800 dark:bg-orange-600 dark:hover:bg-orange-500 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span>Send</span>
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
-      ) : (
-        <div className="rounded-b-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131720] p-4 flex flex-wrap items-center justify-between gap-4">
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            This conversation has ended and its server buffer has been cleared.
-          </p>
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onLeaveToLobby}
-              className="px-4 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+            return (
+              <div
+                key={msg.id}
+                className={`group flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+              >
+                <div className={`flex items-end gap-2 max-w-[85%] sm:max-w-[72%] ${isMe ? 'flex-row-reverse' : 'flex-row'}`}>
+                  <div
+                    className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                      isMe
+                        ? 'bg-orange-700 dark:bg-orange-600 text-white'
+                        : 'bg-white dark:bg-[#1e2636] text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800'
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+
+                  {phase === 'chatting' && (
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenPickerForId((prev) => (prev === msg.id ? null : msg.id))
+                        }
+                        aria-label="React to message"
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                      >
+                        <SmilePlus className="w-4 h-4" />
+                      </button>
+
+                      {openPickerForId === msg.id && (
+                        <div
+                          className={`absolute bottom-8 z-20 flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#181e29] p-1 shadow-md ${
+                            isMe ? 'right-0' : 'left-0'
+                          }`}
+                        >
+                          {QUICK_REACTIONS.map((emoji) => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => {
+                                onToggleReaction(msg.id, emoji);
+                                setOpenPickerForId(null);
+                              }}
+                              className="px-2 py-1 text-sm rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Metadata below bubble (Image 1) */}
+                <div className="mt-1.5 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span>{isMe ? 'You' : 'Stranger'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{timeStr}</span>
+                  {isMe && msg.seen && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        Seen
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {/* Active Reaction Buttons below metadata (Image 1) */}
+                {reactionEntries.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {reactionEntries.map(([emoji, info]) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        disabled={phase !== 'chatting'}
+                        onClick={() => onToggleReaction(msg.id, emoji)}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-mono tabular-nums border transition-colors cursor-pointer ${
+                          info.mine
+                            ? 'border-orange-700/50 dark:border-orange-500/60 bg-orange-50 dark:bg-orange-950/40 text-zinc-900 dark:text-zinc-100'
+                            : 'border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#1a2130] text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'
+                        }`}
+                      >
+                        <span>{emoji}</span>
+                        <span>{info.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {isPeerTyping && phase === 'chatting' && (
+            <div
+              role="status"
+              aria-label="Stranger is typing"
+              className="flex flex-col items-start"
             >
-              Return to Lobby
-            </button>
-            <button
-              type="button"
-              onClick={onNextStranger}
-              className="px-5 py-2 text-xs font-semibold rounded-lg bg-orange-700 hover:bg-orange-800 dark:bg-orange-600 dark:hover:bg-orange-500 text-white transition-colors cursor-pointer"
-            >
-              Find New Stranger
-            </button>
-          </div>
+              <div className="inline-flex items-center gap-1.5 rounded-2xl px-4 py-3 bg-white dark:bg-[#1e2636] border border-zinc-200 dark:border-zinc-800">
+                <span className="h-2 w-2 rounded-full bg-zinc-400 dark:bg-zinc-400 animate-bounce motion-reduce:animate-none" />
+                <span className="h-2 w-2 rounded-full bg-zinc-400 dark:bg-zinc-400 animate-bounce [animation-delay:150ms] motion-reduce:animate-none" />
+                <span className="h-2 w-2 rounded-full bg-zinc-400 dark:bg-zinc-400 animate-bounce [animation-delay:300ms] motion-reduce:animate-none" />
+              </div>
+              <div className="mt-1.5 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span>Stranger</span>
+                <span aria-hidden="true">·</span>
+                <span>typing</span>
+              </div>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
         </div>
-      )}
+
+        {/* Bottom Composer & Action Bar (Image 2 style in rustrangers palette) */}
+        {phase === 'chatting' ? (
+          <form
+            onSubmit={handleFormSubmit}
+            className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-4 space-y-3 shrink-0"
+          >
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              maxLength={2000}
+              value={draft}
+              onChange={(e) => handleDraftChange(e.target.value)}
+              onKeyDown={handleTextareaKeyDown}
+              placeholder="Type a message..."
+              className="w-full resize-none rounded-xl border border-zinc-200 dark:border-zinc-700 bg-[#faf9f7] dark:bg-[#1d2432] px-4 py-3 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-orange-700 dark:focus:border-orange-500 max-h-32"
+            />
+
+            <div className="flex items-center justify-between gap-4">
+              <button
+                type="button"
+                onClick={handleNextClick}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#8f1d1d] hover:bg-[#751616] dark:bg-[#7f1d1d] dark:hover:bg-[#991b1b] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+                <span>{confirmNext ? 'Confirm Next?' : 'Next Stranger'}</span>
+              </button>
+
+              <span className="hidden sm:inline text-xs text-zinc-500 dark:text-zinc-400">
+                Connected anonymously
+              </span>
+
+              <button
+                type="submit"
+                disabled={!draft.trim()}
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg bg-orange-700 hover:bg-orange-800 dark:bg-orange-600 dark:hover:bg-orange-500 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send</span>
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131822] p-4 flex flex-wrap items-center justify-between gap-4 shrink-0">
+            <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400">
+              This conversation has ended and its server buffer has been cleared.
+            </p>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={onLeaveToLobby}
+                className="px-4 py-2.5 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                Return to Lobby
+              </button>
+              <button
+                type="button"
+                onClick={onNextStranger}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#8f1d1d] hover:bg-[#751616] dark:bg-[#7f1d1d] dark:hover:bg-[#991b1b] text-white transition-colors cursor-pointer"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+                <span>Next Stranger</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Report & Block Modal */}
       {reportOpen && (

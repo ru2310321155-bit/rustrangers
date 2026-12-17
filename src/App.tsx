@@ -75,40 +75,6 @@ export default function App() {
         onNavigate={handleNavigate}
       />
 
-      {/* Real-time incoming invite from a saved friend */}
-      {socket.incomingInvite && (
-        <div
-          role="status"
-          className="fixed bottom-5 right-5 z-50 w-full max-w-sm rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#131720] p-4 shadow-lg space-y-3"
-        >
-          <div className="space-y-1">
-            <p className="font-display text-sm font-bold text-zinc-900 dark:text-zinc-50">
-              Direct Chat Invite
-            </p>
-            <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              <strong>{socket.incomingInvite.fromAlias}</strong> invited you to a private ephemeral
-              chat room.
-            </p>
-          </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => socket.respondInvite(socket.incomingInvite!.inviteId, false)}
-              className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-            >
-              Decline
-            </button>
-            <button
-              type="button"
-              onClick={() => socket.respondInvite(socket.incomingInvite!.inviteId, true)}
-              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-orange-700 hover:bg-orange-800 text-white cursor-pointer"
-            >
-              Join Room
-            </button>
-          </div>
-        </div>
-      )}
-
       {socket.phase === 'lobby' ? (
         <>
           <LobbyView
@@ -117,14 +83,6 @@ export default function App() {
             ageConfirmed={socket.ageConfirmed}
             onChangeAgeConfirmed={socket.setAgeConfirmed}
             onStartChat={() => socket.startSearch(defaultPreferences)}
-            myAlias={socket.myAlias}
-            onChangeMyAlias={socket.setMyAlias}
-            friends={socket.friends}
-            onlineFriendIds={socket.onlineFriendIds}
-            onInviteFriend={socket.inviteFriend}
-            onRemoveFriend={socket.removeFriend}
-            inviteFeedback={socket.inviteFeedback}
-            onDismissInviteFeedback={() => socket.setInviteFeedback(null)}
             errorBanner={socket.errorBanner}
           />
           <Footer theme={theme} onToggleTheme={toggleTheme} onNavigate={handleNavigate} />
@@ -137,18 +95,13 @@ export default function App() {
           matchInfo={socket.matchInfo}
           messages={socket.messages}
           isPeerTyping={socket.isPeerTyping}
-          progress={socket.progress}
-          friendRequestState={socket.friendRequestState}
-          incomingFriendAlias={socket.incomingFriendAlias}
-          myAlias={socket.myAlias}
           errorBanner={socket.errorBanner}
           onCancelSearch={socket.cancelSearch}
           onSendMessage={socket.sendMessage}
           onSendTyping={socket.sendTyping}
+          onToggleReaction={socket.toggleReaction}
           onNextStranger={() => socket.nextStranger(defaultPreferences)}
           onLeaveToLobby={socket.leaveChat}
-          onRequestFriend={socket.requestFriend}
-          onRespondFriend={socket.respondFriend}
           onSubmitReport={socket.submitReport}
         />
       )}

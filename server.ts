@@ -493,6 +493,42 @@ async function startServer(): Promise<void> {
           break;
         }
 
+        case 'chat:seen': {
+          if (!session.roomId) return;
+          const room = rooms.get(session.roomId);
+          if (!room) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          if (!messageId) return;
+          const peer = findPeerSocket(room, session.socketId);
+          if (peer) {
+            sendJson(peer.ws, {
+              type: 'chat:seen',
+              messageId,
+            });
+          }
+          break;
+        }
+
+        case 'chat:reaction': {
+          if (!session.roomId) return;
+          const room = rooms.get(session.roomId);
+          if (!room) return;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const emoji = typeof data.emoji === 'string' ? data.emoji.slice(0, 8) : '';
+          const active = Boolean(data.active);
+          if (!messageId || !emoji) return;
+          const peer = findPeerSocket(room, session.socketId);
+          if (peer) {
+            sendJson(peer.ws, {
+              type: 'chat:reaction',
+              messageId,
+              emoji,
+              active,
+            });
+          }
+          break;
+        }
+
         case 'chat:leave': {
           if (session.roomId) {
             closeRoom(session.roomId, session.socketId, 'left');

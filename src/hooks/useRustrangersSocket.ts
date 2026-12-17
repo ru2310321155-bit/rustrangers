@@ -270,8 +270,48 @@ export function useRustrangersSocket() {
             setIsPeerTyping(false);
             setMessages((prev) => {
               if (prev.some((m) => m.id === msgId)) return prev;
-              return [...prev, { id: msgId, sender: 'stranger', text, timestamp }];
+              return [
+                ...prev,
+                { id: msgId, sender: 'stranger', text, timestamp, reactions: {} },
+              ];
             });
+            if (document.visibilityState === 'visible') {
+              sendRaw({ type: 'chat:seen', messageId: msgId });
+            }
+            break;
+          }
+
+          case 'chat:seen': {
+            const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+            if (!messageId) break;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === messageId ? { ...m, seen: true } : m))
+            );
+            break;
+          }
+
+          case 'chat:reaction': {
+            const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+            const emoji = typeof data.emoji === 'string' ? data.emoji : '';
+            const active = Boolean(data.active);
+            if (!messageId || !emoji) break;
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== messageId) return m;
+                const current = m.reactions?.[emoji] ?? { count: 0, mine: false };
+                const basePeerCount = current.mine ? Math.max(0, current.count - 1) : current.count;
+                const nextPeer = active ? 1 : 0;
+                const nextCount = nextPeer + (current.mine ? 1 : 0);
+                const nextReactions = { ...(m.reactions ?? {}) };
+                if (nextCount <= 0) {
+                  delete nextReactions[emoji];
+                } else {
+                  nextReactions[emoji] = { count: nextCount, mine: current.mine };
+                }
+                void basePeerCount;
+                return { ...m, reactions: nextReactions };
+              })
+            );
             break;
           }
 
@@ -282,18 +322,11 @@ export function useRustrangersSocket() {
 
           case 'chat:progress': {
             const unlocked = Boolean(data.friendUnlocked);
-            setProgress((prev) => {
-              if (!prev.friendUnlocked && unlocked) {
-                appendSystemMessage(
-                  'You both exchanged enough messages. You can now add each other as local friends.'
-                );
-              }
-              return {
-                myCount: Number(data.myCount) || 0,
-                peerCount: Number(data.peerCount) || 0,
-                threshold: Number(data.threshold) || 3,
-                friendUnlocked: unlocked,
-              };
+            setProgress({
+              myCount: Number(data.myCount) || 0,
+              peerCount: Number(data.peerCount) || 0,
+              threshold: Number(data.threshold) || 3,
+              friendUnlocked: unlocked,
             });
             break;
           }
@@ -494,6 +527,29 @@ export function useRustrangersSocket() {
     [sendRaw]
   );
 
+  const toggleReaction = useCallback(
+    (messageId: string, emoji: string) => {
+      let nextMine = true;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId) return m;
+          const current = m.reactions?.[emoji] ?? { count: 0, mine: false };
+          nextMine = !current.mine;
+          const nextCount = Math.max(0, current.count + (nextMine ? 1 : -1));
+          const nextReactions = { ...(m.reactions ?? {}) };
+          if (nextCount <= 0) {
+            delete nextReactions[emoji];
+          } else {
+            nextReactions[emoji] = { count: nextCount, mine: nextMine };
+          }
+          return { ...m, reactions: nextReactions };
+        })
+      );
+      sendRaw({ type: 'chat:reaction', messageId, emoji, active: nextMine });
+    },
+    [sendRaw]
+  );
+
   const leaveChat = useCallback(() => {
     sendRaw({ type: 'chat:leave' });
     setIsPeerTyping(false);
@@ -602,6 +658,7 @@ export function useRustrangersSocket() {
     cancelSearch,
     sendMessage,
     sendTyping,
+    toggleReaction,
     leaveChat,
     nextStranger,
     requestFriend,

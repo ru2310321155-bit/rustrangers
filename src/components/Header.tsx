@@ -48,16 +48,6 @@ export function Header({ phase, onStartPrimary, onNavigate }: HeaderProps) {
             Safety
           </a>
           <a
-            href="#friends"
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate('friends');
-            }}
-            className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-          >
-            Friends
-          </a>
-          <a
             href="#guidelines"
             onClick={(e) => {
               e.preventDefault();

@@ -15,7 +15,7 @@ export function Footer({ theme, onToggleTheme, onNavigate }: FooterProps) {
             rustrangers
           </span>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Anonymous text chat for adults 18+ · Ephemeral conversations · Zero trackers
+            Anonymous text chat · Ephemeral conversations · Zero trackers
           </p>
         </div>
 

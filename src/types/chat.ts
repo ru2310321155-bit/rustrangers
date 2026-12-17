@@ -13,6 +13,8 @@ export interface ChatMessage {
   sender: 'me' | 'stranger' | 'system';
   text: string;
   timestamp: number;
+  seen?: boolean;
+  reactions?: Record<string, { count: number; mine: boolean }>;
 }
 
 export interface SavedFriend {
