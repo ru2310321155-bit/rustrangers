@@ -1,4 +1,5 @@
 import { Moon, Sun } from 'lucide-react';
+import { LogoMark } from './LogoMark';
 
 interface FooterProps {
   theme: 'light' | 'dark';
@@ -11,9 +12,12 @@ export function Footer({ theme, onToggleTheme, onNavigate }: FooterProps) {
     <footer className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#11141b] mt-16">
       <div className="mx-auto max-w-6xl px-4 sm:px-6 py-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1.5">
-          <span className="font-display text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-50 block">
-            rustrangers
-          </span>
+          <div className="inline-flex items-center gap-2.5">
+            <LogoMark className="w-6 h-6 shrink-0" />
+            <span className="font-display text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
+              rustrangers
+            </span>
+          </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
             Anonymous text chat · Ephemeral conversations · Zero trackers
           </p>

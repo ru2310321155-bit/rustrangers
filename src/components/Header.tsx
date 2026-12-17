@@ -1,4 +1,5 @@
 import type { ChatPhase } from '../types/chat';
+import { LogoMark } from './LogoMark';
 
 interface HeaderProps {
   phase: ChatPhase;
@@ -18,9 +19,10 @@ export function Header({ phase, onStartPrimary, onNavigate }: HeaderProps) {
             e.preventDefault();
             onNavigate('top');
           }}
-          className="font-display text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
         >
-          rustrangers
+          <LogoMark className="w-7 h-7 shrink-0" />
+          <span>rustrangers</span>
         </a>
 
         <nav
