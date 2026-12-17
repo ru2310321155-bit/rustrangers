@@ -1,0 +1,6 @@
+{
+  "name": "rustrangers",
+  "description": "Anonymous text-only chat with strangers across Bangladesh and worldwide. Ephemeral conversations, zero accounts, and real-time matching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
