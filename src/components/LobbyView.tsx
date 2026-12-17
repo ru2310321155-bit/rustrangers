@@ -1,14 +1,16 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
-import type { ServerStats } from '../types/chat';
+import type { AppPage, ServerStats } from '../types/chat';
 
 interface LobbyViewProps {
   wsConnected: boolean;
-  stats: ServerStats;
+  stats: ServerStats | null;
   ageConfirmed: boolean;
   onChangeAgeConfirmed: (confirmed: boolean) => void;
   onStartChat: () => void;
   errorBanner: string | null;
+  onClearErrorBanner: () => void;
+  onOpenPage: (page: AppPage) => void;
 }
 
 export function LobbyView({
@@ -18,6 +20,8 @@ export function LobbyView({
   onChangeAgeConfirmed,
   onStartChat,
   errorBanner,
+  onClearErrorBanner,
+  onOpenPage,
 }: LobbyViewProps) {
   const [ageError, setAgeError] = useState(false);
 
@@ -31,8 +35,10 @@ export function LobbyView({
     onStartChat();
   };
 
+  const isLiveReady = wsConnected && stats !== null;
+
   return (
-    <main id="top" className="mx-auto max-w-6xl px-4 sm:px-6 pt-10 sm:pt-14">
+    <main id="top" className="mx-auto max-w-6xl w-full px-4 sm:px-6 pt-10 sm:pt-14">
       {errorBanner && (
         <div
           role="alert"
@@ -48,16 +54,18 @@ export function LobbyView({
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
             <span>Text-Only</span>
             <span aria-hidden="true">·</span>
-            <span>Zero Chat History</span>
+            <span>Contact Masking</span>
+            <span aria-hidden="true">·</span>
+            <span>Safety Reviewed on Report</span>
           </div>
 
           <h1 className="font-display font-bold tracking-tight text-zinc-900 dark:text-zinc-50 leading-[1.06] text-balance text-[clamp(2.25rem,4.2vw,3.75rem)]">
-            Talk to a stranger. Leave no trace.
+            Talk to a stranger without profiles.
           </h1>
 
           <p className="text-base sm:text-lg text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-xl">
             Anonymous real-time conversations without accounts or public profiles. Share the
-            thoughts you wouldn't post out loud.
+            thoughts you wouldn&apos;t post out loud.
           </p>
         </div>
 
@@ -70,16 +78,20 @@ export function LobbyView({
               <div className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
                 <span
                   className={`inline-block h-2 w-2 rounded-full ${
-                    wsConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                    isLiveReady ? 'bg-emerald-500' : 'bg-amber-500'
                   }`}
                   aria-hidden="true"
                 />
-                <span>{wsConnected ? 'Server Online' : 'Connecting...'}</span>
+                <span>{isLiveReady ? 'Server Online' : 'Connecting...'}</span>
               </div>
 
-              <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-                {stats.onlineCount} online · {stats.activeRooms} active
-              </span>
+              {isLiveReady ? (
+                <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {stats.onlineCount} online · {stats.activeRooms} active
+                </span>
+              ) : (
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">Connecting...</span>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -93,19 +105,38 @@ export function LobbyView({
             </div>
 
             <div className="space-y-2">
-              <label className="flex items-start gap-3 cursor-pointer select-none">
+              <label className="flex items-start gap-3 min-h-[44px] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={ageConfirmed}
                   onChange={(e) => {
                     onChangeAgeConfirmed(e.target.checked);
-                    if (e.target.checked) setAgeError(false);
+                    if (e.target.checked) {
+                      setAgeError(false);
+                      onClearErrorBanner();
+                    }
                   }}
-                  className="mt-0.5 h-4 w-4 rounded border-zinc-300 dark:border-zinc-700 accent-orange-700 cursor-pointer"
+                  className="mt-1 h-4 w-4 rounded border-zinc-300 dark:border-zinc-700 accent-orange-700 cursor-pointer shrink-0"
                 />
                 <span className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                  I confirm that I am at least <strong>18 years old</strong> and agree to keep
-                  conversations respectful under the community guidelines.
+                  I confirm that I am at least <strong>18 years old</strong> and agree to follow
+                  the{' '}
+                  <button
+                    type="button"
+                    onClick={() => onOpenPage('terms')}
+                    className="underline underline-offset-2 text-zinc-800 dark:text-zinc-200 hover:text-orange-700 dark:hover:text-orange-400 cursor-pointer"
+                  >
+                    Terms
+                  </button>{' '}
+                  and{' '}
+                  <button
+                    type="button"
+                    onClick={() => onOpenPage('privacy')}
+                    className="underline underline-offset-2 text-zinc-800 dark:text-zinc-200 hover:text-orange-700 dark:hover:text-orange-400 cursor-pointer"
+                  >
+                    Privacy Notice
+                  </button>
+                  .
                 </span>
               </label>
 
@@ -119,7 +150,7 @@ export function LobbyView({
             <div className="pt-1">
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-orange-700 hover:bg-orange-800 dark:bg-orange-600 dark:hover:bg-orange-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-700"
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-6 py-3 text-sm font-semibold text-white bg-orange-700 hover:bg-orange-800 dark:bg-orange-600 dark:hover:bg-orange-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-700"
               >
                 <span>Start Chatting</span>
                 <ArrowRight className="w-4 h-4" />
@@ -133,17 +164,29 @@ export function LobbyView({
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-6 border-y border-zinc-200 dark:border-zinc-800 py-8">
         <div className="space-y-1">
           <span className="text-xs text-zinc-500 dark:text-zinc-400">Online Right Now</span>
-          <p className="font-mono tabular-nums text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-            {stats.onlineCount}
-          </p>
+          {isLiveReady ? (
+            <p className="font-mono tabular-nums text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
+              {stats.onlineCount}
+            </p>
+          ) : (
+            <p className="font-display text-lg font-semibold text-zinc-500 dark:text-zinc-400">
+              Connecting...
+            </p>
+          )}
           <p className="text-xs text-zinc-600 dark:text-zinc-400">Live connected sessions</p>
         </div>
 
         <div className="space-y-1">
           <span className="text-xs text-zinc-500 dark:text-zinc-400">Waiting in Queue</span>
-          <p className="font-mono tabular-nums text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-            {stats.waitingCount}
-          </p>
+          {isLiveReady ? (
+            <p className="font-mono tabular-nums text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
+              {stats.waitingCount}
+            </p>
+          ) : (
+            <p className="font-display text-lg font-semibold text-zinc-500 dark:text-zinc-400">
+              Connecting...
+            </p>
+          )}
           <p className="text-xs text-zinc-600 dark:text-zinc-400">Ready to match instantly</p>
         </div>
 
@@ -194,9 +237,9 @@ export function LobbyView({
                   Ephemeral Conversations
                 </h3>
                 <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  Messages travel over a live WebSocket room in memory only. Neither participant sees
-                  personal details, and the moment either user leaves or skips to the next stranger,
-                  the conversation vanishes.
+                  Messages pass through memory with automatic contact masking and clear from your
+                  screen when either person leaves or skips. If you report abuse, up to the last 10
+                  messages are attached for safety review.
                 </p>
               </div>
             </div>
@@ -207,11 +250,11 @@ export function LobbyView({
               </span>
               <div className="space-y-1.5">
                 <h3 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-                  Instant Skip & Safety Control
+                  Instant Skip &amp; Safety Control
                 </h3>
                 <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  End a chat at any moment or move straight to the next stranger. If someone crosses
-                  a line, report and block them in one click so they cannot match with you again.
+                  End a chat at any moment or move straight to the next stranger. Block or report
+                  someone anytime—including right after they disconnect.
                 </p>
               </div>
             </div>
@@ -220,14 +263,11 @@ export function LobbyView({
       </section>
 
       {/* Section 02: Safety & Community Guidelines */}
-      <section
-        id="safety"
-        className="py-14 grid lg:grid-cols-12 gap-8 lg:gap-12"
-      >
+      <section id="safety" className="py-14 grid lg:grid-cols-12 gap-8 lg:gap-12">
         <div className="lg:col-span-5 space-y-4">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-orange-700 dark:text-orange-400">
             <ShieldCheck className="w-4 h-4" />
-            <span>Safety & Privacy Architecture</span>
+            <span>Safety &amp; Privacy Architecture</span>
           </div>
           <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
             Respectful space by default
@@ -245,7 +285,7 @@ export function LobbyView({
             </h3>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
               You must be 18 years or older to enter a chat. Suspected underage users can be
-              reported immediately from the chat toolbar.
+              reported immediately from the chat header.
             </p>
           </div>
 
@@ -261,20 +301,21 @@ export function LobbyView({
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131720] p-5 space-y-2">
             <h3 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-50">
-              Report & Instant Block
+              Report &amp; Instant Block
             </h3>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-              Reporting a peer ends the chat immediately, blocks them from re-matching with you, and
-              attaches only the last 10 messages for safety review.
+              Reporting a peer ends the chat, blocks them from re-matching with you, and attaches
+              only the last 10 messages for safety review.
             </p>
           </div>
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131720] p-5 space-y-2">
             <h3 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-50">
-              No Analytics Trackers
+              Clear Data Handling
             </h3>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-              We do not embed social tracking pixels, ad networks, or persistent server chat logs.
+              We embed no ad pixels or analytics trackers. Only hashed IPs live in server memory for
+              rate limits and blocks, and reports hold the last 10 messages up to 7 days.
             </p>
           </div>
         </div>

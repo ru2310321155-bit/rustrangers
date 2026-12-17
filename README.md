@@ -7,21 +7,20 @@ An anonymous, ephemeral real-time text chat platform built with React, Tailwind 
 - **No Accounts Required:** Jump straight into a conversation after confirming you are 18+ years old.
 - **Real-Time WebSocket Matching:** Instant FIFO pairing via a stateful Express + `ws` WebSocket server, with live online and queue counts.
 - **Ephemeral Conversations:** Messages exist only in volatile server memory during the active room and are wiped immediately when either participant disconnects or clicks **Next Stranger**.
-- **Typing Indicators & Bilingual Support:** Full UTF-8 support for English and Bangla (`বাংলা`) messaging with live typing status.
-- **Mutual Local Friends:** After exchanging at least 3 messages each, either participant can send a friend request. Mutual friends are stored locally in the browser (`localStorage`), show live online status, and can invite each other directly into private rooms.
-- **Safety & Moderation:** Built-in rate limiting plus one-click **Report & Block** that closes the room, blocks re-matching with that peer, and captures only the last 10 messages for safety review.
-- **Light & Dark Themes:** Persistent dual-theme interface.
+- **Live Typing, Seen Receipts & Reactions:** Animated three-dot typing bubble, real-time **Seen** indicators, and synced emoji reactions (`❤️`, `😂`, `👍`).
+- **Safety & Moderation:** Built-in anti-flood rate limiting plus one-click **Report & Block** that closes the room, blocks re-matching with that peer, and captures only the last 10 messages for safety review.
+- **Light & Dark Themes:** Persistent dual-theme interface with custom vector branding.
 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Tailwind CSS v4, Lucide Icons, Vite
-- **Backend:** Node.js, Express, `ws` (WebSockets)
+- **Backend:** Node.js 22+, Express, `ws` (WebSockets)
 
 ## Getting Started
 
 ### Prerequisites
 
-- Node.js 20+ (tested on Node.js 22)
+- Node.js 22+ (required to run `server.ts` natively with `node server.ts` in production)
 
 ### Installation
 
@@ -51,4 +50,4 @@ Because **rustrangers** uses a persistent WebSocket server (`server.ts`), deploy
 - **Render (Free Web Service, no card required):**
   - Build Command: `npm install && npm run build`
   - Start Command: `npm start`
-  - Environment Variable: `NODE_ENV=production`
+  - Environment Variables: `NODE_ENV=production`, `NODE_VERSION=22`

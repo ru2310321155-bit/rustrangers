@@ -14,7 +14,6 @@ const STORAGE_KEYS = {
   MY_ALIAS: 'rustrangers_my_alias',
   FRIENDS: 'rustrangers_friends',
   BLOCKED: 'rustrangers_blocked',
-  AGE_CONFIRMED: 'rustrangers_age_confirmed',
 } as const;
 
 function getOrCreateProfileId(): string {
@@ -50,6 +49,115 @@ function loadBlockedProfiles(): string[] {
   }
 }
 
+function sha256Fallback(ascii: string): string {
+  const rightRotate = (value: number, amount: number) =>
+    (value >>> amount) | (value << (32 - amount));
+
+  const mathPow = Math.pow;
+  const maxWord = mathPow(2, 32);
+  let result = '';
+
+  const words: number[] = [];
+  const asciiBitLength = ascii.length * 8;
+
+  const hash: number[] = [];
+  const k: number[] = [];
+  let primeCounter = 0;
+
+  const isComposite: Record<number, boolean> = {};
+  for (let candidate = 2; primeCounter < 64; candidate++) {
+    if (!isComposite[candidate]) {
+      for (let i = 0; i < 313; i += candidate) {
+        isComposite[i] = true;
+      }
+      hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+      k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+    }
+  }
+
+  let padded = ascii + '\x80';
+  while ((padded.length % 64) - 56) padded += '\x00';
+  for (let i = 0; i < padded.length; i++) {
+    const j = padded.charCodeAt(i);
+    words[i >> 2] |= j << (((3 - i) % 4) * 8);
+  }
+  words[words.length] = (asciiBitLength / maxWord) | 0;
+  words[words.length] = asciiBitLength;
+
+  for (let j = 0; j < words.length; ) {
+    const w = words.slice(j, (j += 16));
+    const oldHash = hash.slice(0);
+
+    for (let i = 0; i < 64; i++) {
+      const w15 = w[i - 15];
+      const w2 = w[i - 2];
+
+      const a = hash[0];
+      const e = hash[4];
+      const temp1 =
+        hash[7] +
+        (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+        ((e & hash[5]) ^ (~e & hash[6])) +
+        k[i] +
+        (w[i] =
+          i < 16
+            ? w[i]
+            : (w[i - 16] +
+                (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                w[i - 7] +
+                (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+              0);
+      const temp2 =
+        (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+        ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+
+      hash.unshift((temp1 + temp2) | 0);
+      hash[4] = (hash[4] + temp1) | 0;
+      hash.pop();
+    }
+
+    for (let i = 0; i < 8; i++) {
+      hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+  }
+
+  for (let i = 0; i < 8; i++) {
+    for (let j = 3; j + 1; j--) {
+      const b = (hash[i] >> (j * 8)) & 255;
+      result += (b < 16 ? '0' : '') + b.toString(16);
+    }
+  }
+  return result;
+}
+
+async function solveChallenge(nonce: string, difficulty: number): Promise<string> {
+  const prefix = '0'.repeat(Math.max(1, difficulty));
+  const useSubtle =
+    typeof crypto !== 'undefined' &&
+    typeof crypto.subtle !== 'undefined' &&
+    typeof TextEncoder !== 'undefined';
+  const encoder = useSubtle ? new TextEncoder() : null;
+
+  for (let attempt = 0; attempt < 150000; attempt++) {
+    const candidate = attempt.toString(36);
+    const input = `${nonce}:${candidate}`;
+    let hex = '';
+    if (useSubtle && encoder) {
+      const digest = await crypto.subtle.digest('SHA-256', encoder.encode(input));
+      const bytes = new Uint8Array(digest);
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+    } else {
+      hex = sha256Fallback(input);
+    }
+    if (hex.startsWith(prefix)) {
+      return candidate;
+    }
+  }
+  return '0';
+}
+
 export type FriendRequestState = 'idle' | 'sent' | 'incoming' | 'confirmed' | 'declined';
 
 export function useRustrangersSocket() {
@@ -57,24 +165,21 @@ export function useRustrangersSocket() {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
   const pendingAliasRef = useRef('Friendly Stranger');
+  const challengeNonceRef = useRef<string>('');
+  const challengeDifficultyRef = useRef<number>(2);
+  const searchSeqRef = useRef<number>(0);
 
   const [profileId] = useState<string>(() => getOrCreateProfileId());
   const [myAlias, setMyAliasState] = useState<string>(
     () => localStorage.getItem(STORAGE_KEYS.MY_ALIAS) || 'Stranger'
   );
-  const [ageConfirmed, setAgeConfirmedState] = useState<boolean>(
-    () => localStorage.getItem(STORAGE_KEYS.AGE_CONFIRMED) === 'true'
-  );
+  const [ageConfirmed, setAgeConfirmed] = useState<boolean>(false);
   const [friends, setFriends] = useState<SavedFriend[]>(() => loadSavedFriends());
   const [blockedProfiles, setBlockedProfiles] = useState<string[]>(() => loadBlockedProfiles());
   const [onlineFriendIds, setOnlineFriendIds] = useState<string[]>([]);
 
   const [wsConnected, setWsConnected] = useState(false);
-  const [stats, setStats] = useState<ServerStats>({
-    onlineCount: 1,
-    activeRooms: 0,
-    waitingCount: 0,
-  });
+  const [stats, setStats] = useState<ServerStats | null>(null);
 
   const [phase, setPhase] = useState<ChatPhase>('lobby');
   const [matchInfo, setMatchInfo] = useState<MatchInfo | null>(null);
@@ -89,8 +194,12 @@ export function useRustrangersSocket() {
   const [friendRequestState, setFriendRequestState] = useState<FriendRequestState>('idle');
   const [incomingFriendAlias, setIncomingFriendAlias] = useState('');
   const [incomingInvite, setIncomingInvite] = useState<IncomingFriendInvite | null>(null);
-  const [endReason, setEndReason] = useState<'left' | 'disconnected' | 'reported' | null>(null);
+  const [endReason, setEndReason] = useState<
+    'left' | 'disconnected' | 'reported' | 'blocked' | null
+  >(null);
+  const [hasActionedPeer, setHasActionedPeer] = useState<'blocked' | 'reported' | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [maskWarning, setMaskWarning] = useState<string | null>(null);
   const [inviteFeedback, setInviteFeedback] = useState<string | null>(null);
 
   const friendsRef = useRef(friends);
@@ -104,9 +213,12 @@ export function useRustrangersSocket() {
     localStorage.setItem(STORAGE_KEYS.MY_ALIAS, cleaned || 'Stranger');
   }, []);
 
-  const setAgeConfirmed = useCallback((confirmed: boolean) => {
-    setAgeConfirmedState(confirmed);
-    localStorage.setItem(STORAGE_KEYS.AGE_CONFIRMED, confirmed ? 'true' : 'false');
+  useEffect(() => {
+    try {
+      localStorage.removeItem('rustrangers_age_confirmed');
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   const sendRaw = useCallback((payload: Record<string, unknown>) => {
@@ -180,11 +292,28 @@ export function useRustrangersSocket() {
         const type = typeof data.type === 'string' ? data.type : '';
 
         switch (type) {
+          case 'session:ready': {
+            if (typeof data.challengeNonce === 'string') {
+              challengeNonceRef.current = data.challengeNonce;
+            }
+            if (typeof data.challengeDifficulty === 'number' && data.challengeDifficulty > 0) {
+              challengeDifficultyRef.current = data.challengeDifficulty;
+            }
+            break;
+          }
+
+          case 'session:challenge': {
+            if (typeof data.challengeNonce === 'string') {
+              challengeNonceRef.current = data.challengeNonce;
+            }
+            break;
+          }
+
           case 'stats:update': {
             setStats({
-              onlineCount: Number(data.onlineCount) || 1,
-              activeRooms: Number(data.activeRooms) || 0,
-              waitingCount: Number(data.waitingCount) || 0,
+              onlineCount: Math.max(0, Number(data.onlineCount) || 0),
+              activeRooms: Math.max(0, Number(data.activeRooms) || 0),
+              waitingCount: Math.max(0, Number(data.waitingCount) || 0),
             });
             break;
           }
@@ -203,11 +332,24 @@ export function useRustrangersSocket() {
             setMessages([]);
             setIsPeerTyping(false);
             setEndReason(null);
+            setHasActionedPeer(null);
+            setMaskWarning(null);
             setFriendRequestState('idle');
             break;
           }
 
           case 'queue:cancelled': {
+            setPhase((prev) => (prev === 'searching' ? 'lobby' : prev));
+            break;
+          }
+
+          case 'queue:rate_limited': {
+            if (typeof data.challengeNonce === 'string') {
+              challengeNonceRef.current = data.challengeNonce;
+            }
+            if (typeof data.message === 'string') {
+              setErrorBanner(data.message);
+            }
             setPhase((prev) => (prev === 'searching' ? 'lobby' : prev));
             break;
           }
@@ -238,7 +380,10 @@ export function useRustrangersSocket() {
             });
             setPhase('chatting');
             setEndReason(null);
+            setHasActionedPeer(null);
             setIsPeerTyping(false);
+            setMaskWarning(null);
+            setErrorBanner(null);
             setFriendRequestState(isFriendRoom ? 'confirmed' : 'idle');
             setIncomingFriendAlias('');
             setProgress({
@@ -260,6 +405,21 @@ export function useRustrangersSocket() {
                 timestamp: Date.now(),
               },
             ]);
+            break;
+          }
+
+          case 'chat:message_ack': {
+            const msgId = typeof data.id === 'string' ? data.id : '';
+            const text = typeof data.text === 'string' ? data.text : '';
+            const masked = Boolean(data.masked);
+            if (msgId) {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === msgId ? { ...m, text, masked } : m))
+              );
+            }
+            if (masked && typeof data.warning === 'string') {
+              setMaskWarning(data.warning);
+            }
             break;
           }
 
@@ -299,7 +459,6 @@ export function useRustrangersSocket() {
               prev.map((m) => {
                 if (m.id !== messageId) return m;
                 const current = m.reactions?.[emoji] ?? { count: 0, mine: false };
-                const basePeerCount = current.mine ? Math.max(0, current.count - 1) : current.count;
                 const nextPeer = active ? 1 : 0;
                 const nextCount = nextPeer + (current.mine ? 1 : 0);
                 const nextReactions = { ...(m.reactions ?? {}) };
@@ -308,7 +467,6 @@ export function useRustrangersSocket() {
                 } else {
                   nextReactions[emoji] = { count: nextCount, mine: current.mine };
                 }
-                void basePeerCount;
                 return { ...m, reactions: nextReactions };
               })
             );
@@ -335,17 +493,49 @@ export function useRustrangersSocket() {
             const reason =
               data.reason === 'reported'
                 ? 'reported'
-                : data.reason === 'disconnected'
-                  ? 'disconnected'
-                  : 'left';
+                : data.reason === 'blocked'
+                  ? 'blocked'
+                  : data.reason === 'disconnected'
+                    ? 'disconnected'
+                    : 'left';
             setIsPeerTyping(false);
+            setMaskWarning(null);
             setEndReason(reason);
             setPhase('ended');
-            appendSystemMessage(
-              reason === 'disconnected'
-                ? 'Stranger disconnected. This ephemeral chat has been cleared.'
-                : 'Stranger left the conversation. This ephemeral chat has been cleared.'
-            );
+            setMessages([
+              {
+                id: `sys_end_${Date.now()}`,
+                sender: 'system',
+                text:
+                  reason === 'disconnected'
+                    ? 'Stranger disconnected. Messages from this session have been cleared from your screen. You can still Block or Report this user above.'
+                    : 'Stranger left the conversation. Messages from this session have been cleared from your screen. You can still Block or Report this user above.',
+                timestamp: Date.now(),
+              },
+            ]);
+            break;
+          }
+
+          case 'chat:blocked_confirmed': {
+            if (typeof data.blockedProfileId === 'string' && data.blockedProfileId) {
+              const blockedId = data.blockedProfileId;
+              setBlockedProfiles((prev) =>
+                prev.includes(blockedId) ? prev : [...prev, blockedId]
+              );
+            }
+            setIsPeerTyping(false);
+            setMaskWarning(null);
+            setHasActionedPeer('blocked');
+            setEndReason('blocked');
+            setPhase('ended');
+            setMessages([
+              {
+                id: `sys_blocked_${Date.now()}`,
+                sender: 'system',
+                text: 'User blocked. Messages from this conversation have been cleared from your screen.',
+                timestamp: Date.now(),
+              },
+            ]);
             break;
           }
 
@@ -440,11 +630,18 @@ export function useRustrangersSocket() {
               );
             }
             setIsPeerTyping(false);
+            setMaskWarning(null);
+            setHasActionedPeer('reported');
             setEndReason('reported');
             setPhase('ended');
-            appendSystemMessage(
-              'Safety report submitted and user blocked. Ephemeral chat closed.'
-            );
+            setMessages([
+              {
+                id: `sys_report_${Date.now()}`,
+                sender: 'system',
+                text: 'Safety report submitted and user blocked. Messages from this conversation have been cleared from your screen.',
+                timestamp: Date.now(),
+              },
+            ]);
             break;
           }
 
@@ -456,6 +653,7 @@ export function useRustrangersSocket() {
       ws.onclose = () => {
         if (unmounted) return;
         setWsConnected(false);
+        setStats(null);
         const delay = Math.min(1000 * Math.pow(1.6, reconnectAttemptRef.current), 8000);
         reconnectAttemptRef.current += 1;
         reconnectTimerRef.current = window.setTimeout(connect, delay);
@@ -473,20 +671,39 @@ export function useRustrangersSocket() {
         wsRef.current.close();
       }
     };
-  }, [appendSystemMessage, profileId]);
+  }, [appendSystemMessage, profileId, sendRaw]);
 
   const startSearch = useCallback(
-    (prefs: MatchPreferences) => {
+    async (prefs: MatchPreferences) => {
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        setErrorBanner('Connecting to real-time server. Please try again in a moment.');
+        setPhase('lobby');
+        return;
+      }
+
+      const seq = ++searchSeqRef.current;
       setErrorBanner(null);
+      setMaskWarning(null);
       setPhase('searching');
       setMessages([]);
       setMatchInfo(null);
       setEndReason(null);
+      setHasActionedPeer(null);
+
+      const nonce = challengeNonceRef.current;
+      const difficulty = challengeDifficultyRef.current;
+      const challengeSolution = nonce ? await solveChallenge(nonce, difficulty) : '0';
+
+      if (seq !== searchSeqRef.current) {
+        return;
+      }
+
       const sent = sendRaw({
         type: 'queue:join',
         region: prefs.region,
         language: prefs.language,
         interests: prefs.interests,
+        challengeSolution,
       });
       if (!sent) {
         setErrorBanner('Connecting to real-time server. Please try again in a moment.');
@@ -497,6 +714,7 @@ export function useRustrangersSocket() {
   );
 
   const cancelSearch = useCallback(() => {
+    searchSeqRef.current += 1;
     sendRaw({ type: 'queue:leave' });
     setPhase('lobby');
   }, [sendRaw]);
@@ -505,6 +723,7 @@ export function useRustrangersSocket() {
     (text: string) => {
       const cleaned = text.trim();
       if (!cleaned) return false;
+      setErrorBanner(null);
       const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
@@ -551,9 +770,12 @@ export function useRustrangersSocket() {
   );
 
   const leaveChat = useCallback(() => {
+    searchSeqRef.current += 1;
     sendRaw({ type: 'chat:leave' });
     setIsPeerTyping(false);
     setEndReason('left');
+    setHasActionedPeer(null);
+    setMaskWarning(null);
     setPhase('lobby');
     setMessages([]);
     setMatchInfo(null);
@@ -561,10 +783,9 @@ export function useRustrangersSocket() {
 
   const nextStranger = useCallback(
     (prefs: MatchPreferences) => {
-      sendRaw({ type: 'chat:leave' });
-      startSearch(prefs);
+      void startSearch(prefs);
     },
-    [sendRaw, startSearch]
+    [startSearch]
   );
 
   const requestFriend = useCallback(
@@ -624,12 +845,20 @@ export function useRustrangersSocket() {
     setFriends((prev) => prev.filter((f) => f.profileId !== targetProfileId));
   }, []);
 
+  const blockStranger = useCallback(() => {
+    sendRaw({ type: 'chat:block' });
+  }, [sendRaw]);
+
   const submitReport = useCallback(
     (reason: string, details: string) => {
       sendRaw({ type: 'chat:report', reason, details });
     },
     [sendRaw]
   );
+
+  const clearMaskWarning = useCallback(() => {
+    setMaskWarning(null);
+  }, []);
 
   return {
     profileId,
@@ -650,8 +879,11 @@ export function useRustrangersSocket() {
     onlineFriendIds,
     incomingInvite,
     endReason,
+    hasActionedPeer,
     errorBanner,
     setErrorBanner,
+    maskWarning,
+    clearMaskWarning,
     inviteFeedback,
     setInviteFeedback,
     startSearch,
@@ -666,6 +898,7 @@ export function useRustrangersSocket() {
     inviteFriend,
     respondInvite,
     removeFriend,
+    blockStranger,
     submitReport,
   };
 }

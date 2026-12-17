@@ -24,17 +24,30 @@ interface EphemeralMessage {
   timestamp: number;
 }
 
+interface PostChatSafetyContext {
+  peerProfileId: string;
+  peerIpHash: string;
+  recentMessages: EphemeralMessage[];
+  endedAt: number;
+}
+
 interface ClientSession {
   socketId: string;
   profileId: string;
+  ipHash: string;
   ws: WebSocket;
   status: ClientStatus;
   roomId: string | null;
   preferences: MatchPreferences;
-  watchedFriends: Set<string>;
   blockedProfiles: Set<string>;
-  joinedQueueAt: number;
+  blockedIpHashes: Set<string>;
+  friendIds: Set<string>;
+  recentPeerProfiles: string[];
+  queueJoinTimestamps: number[];
   recentSendTimestamps: number[];
+  recentTexts: { text: string; at: number }[];
+  challengeNonce: string;
+  lastPeerContext: PostChatSafetyContext | null;
 }
 
 interface ChatRoom {
@@ -42,15 +55,14 @@ interface ChatRoom {
   participants: [string, string];
   messageCounts: Record<string, number>;
   recentMessages: EphemeralMessage[];
-  friendRequestedBy: Set<string>;
-  friendUnlocked: boolean;
   sharedInterests: string[];
   isFriendRoom: boolean;
+  friendUnlocked: boolean;
   createdAt: number;
 }
 
 interface PendingInvite {
-  inviteId: string;
+  id: string;
   fromSocketId: string;
   fromProfileId: string;
   fromAlias: string;
@@ -66,10 +78,16 @@ interface ModerationReport {
   reportedProfileId: string;
   snapshot: EphemeralMessage[];
   createdAt: number;
+  expiresAt: number;
 }
 
-const FRIEND_UNLOCK_THRESHOLD = 3; // 3 messages from each participant
 const PORT = Number(process.env.PORT || 3000);
+const UNLOCK_THRESHOLD = 3;
+const SERVER_SALT = process.env.IP_HASH_SALT || crypto.randomBytes(32).toString('hex');
+const REPORT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const POST_CHAT_CONTEXT_TTL_MS = 5 * 60 * 1000;
+const CHALLENGE_DIFFICULTY_PREFIX = '00';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -78,6 +96,79 @@ const rooms = new Map<string, ChatRoom>();
 const waitingQueue: string[] = [];
 const pendingInvites = new Map<string, PendingInvite>();
 const moderationReports: ModerationReport[] = [];
+const ipQueueHistory = new Map<string, number[]>();
+
+function hashIp(req: http.IncomingMessage): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const raw =
+    typeof forwarded === 'string' && forwarded.trim()
+      ? forwarded.split(',')[0].trim()
+      : req.socket.remoteAddress || 'unknown';
+  return crypto.createHmac('sha256', SERVER_SALT).update(raw).digest('hex').slice(0, 16);
+}
+
+function createChallengeNonce(): string {
+  return crypto.randomBytes(12).toString('hex');
+}
+
+function verifyChallenge(nonce: string, solution: unknown): boolean {
+  if (typeof solution !== 'string' || solution.length === 0 || solution.length > 64) {
+    return false;
+  }
+  const digest = crypto.createHash('sha256').update(`${nonce}:${solution}`).digest('hex');
+  return digest.startsWith(CHALLENGE_DIFFICULTY_PREFIX);
+}
+
+function maskContactAndLinks(input: string): { maskedText: string; wasMasked: boolean } {
+  let text = input;
+  let wasMasked = false;
+
+  const replaceWith = (pattern: RegExp, replacement: string) => {
+    const next = text.replace(pattern, replacement);
+    if (next !== text) {
+      wasMasked = true;
+      text = next;
+    }
+  };
+
+  // 1. Emails (standard & obfuscated)
+  replaceWith(
+    /[a-zA-Z0-9._%+-]+\s*(?:@|\[at\]|\(at\))\s*[a-zA-Z0-9.-]+\s*(?:\.|\[dot\]|\(dot\))\s*[a-zA-Z]{2,}/gi,
+    '[email hidden]'
+  );
+
+  // 2. Full URLs, custom schemes, and www links
+  replaceWith(/(?:https?|ftp|tg):\/\/[^\s<>"{}|\\^`[\]]+/gi, '[link hidden]');
+  replaceWith(/\b(?:mailto|tel|sms):[^\s<>"{}|\\^`[\]]+/gi, '[contact hidden]');
+  replaceWith(/\bwww\.[^\s<>"{}|\\^`[\]]+/gi, '[link hidden]');
+
+  // 3. Bare domains and obfuscated domains
+  replaceWith(
+    /\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\s*(?:\.|\[dot\]|\(dot\))\s*)+(?:com|net|org|bd|io|me|co|xyz|info|live|social|app|dev|gg|ly|tk|in|pk|uk|edu|gov|tv|cc|to|ai|link|site|online|be|gl|at|it|ca|au|de|fr|pro|club|shop|store|top|vip|icu|chat|world|news)(?:\/[^\s]*)?/gi,
+    '[link hidden]'
+  );
+
+  // 4. Explicit social contact prefixes (ig:, snap:, tg:, fb:, wa:, whatsapp:, discord:, imo:, viber:)
+  replaceWith(
+    /\b(?:ig|insta|instagram|snap|snapchat|tg|telegram|fb|facebook|wa|whatsapp|discord|imo|viber)\s*[:=]\s*[@a-zA-Z0-9_.\/-]{2,40}/gi,
+    '[contact hidden]'
+  );
+
+  // 5. @social handles
+  const handleReplaced = text.replace(/(^|[\s(])@[a-zA-Z0-9_.]{2,32}\b/g, '$1[handle hidden]');
+  if (handleReplaced !== text) {
+    wasMasked = true;
+    text = handleReplaced;
+  }
+
+  // 6. Phone-number-like strings (7+ English and/or Bengali digits with spaces, dashes, dots, parens, +)
+  replaceWith(
+    /(?:\+\s*)?(?:[0-9০-৯][\s\-().,_]{0,3}){6,}[0-9০-৯]/g,
+    '[number hidden]'
+  );
+
+  return { maskedText: text, wasMasked };
+}
 
 function sendJson(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) {
@@ -101,33 +192,28 @@ function broadcastStats(): void {
   }
 }
 
-function isProfileOnline(profileId: string): boolean {
+function getOnlineProfileIds(): Set<string> {
+  const online = new Set<string>();
   for (const client of clients.values()) {
-    if (client.profileId === profileId && client.ws.readyState === WebSocket.OPEN) {
-      return true;
-    }
+    online.add(client.profileId);
   }
-  return false;
+  return online;
 }
 
-function sendFriendStatuses(client: ClientSession): void {
-  const onlineIds: string[] = [];
-  for (const friendId of client.watchedFriends) {
-    if (isProfileOnline(friendId)) {
-      onlineIds.push(friendId);
-    }
+function sendFriendStatusTo(session: ClientSession, onlineProfiles: Set<string>): void {
+  if (session.friendIds.size === 0) {
+    sendJson(session.ws, { type: 'friends:status', onlineIds: [] });
+    return;
   }
-  sendJson(client.ws, {
-    type: 'friends:status',
-    onlineIds,
-  });
+  const onlineIds = Array.from(session.friendIds).filter((id) => onlineProfiles.has(id));
+  sendJson(session.ws, { type: 'friends:status', onlineIds });
 }
 
-function notifyWatchersOfProfile(profileId: string): void {
-  if (!profileId) return;
+function broadcastFriendStatuses(): void {
+  const onlineProfiles = getOnlineProfileIds();
   for (const client of clients.values()) {
-    if (client.watchedFriends.has(profileId)) {
-      sendFriendStatuses(client);
+    if (client.friendIds.size > 0) {
+      sendFriendStatusTo(client, onlineProfiles);
     }
   }
 }
@@ -153,14 +239,42 @@ function removeFromQueue(socketId: string): void {
   }
 }
 
-function closeRoom(roomId: string, initiatorSocketId: string | null, reason: 'left' | 'disconnected' | 'reported'): void {
+function closeRoom(
+  roomId: string,
+  initiatorSocketId: string | null,
+  reason: 'left' | 'disconnected' | 'reported' | 'blocked'
+): void {
   const room = rooms.get(roomId);
   if (!room) return;
   rooms.delete(roomId);
 
+  const [p1Id, p2Id] = room.participants;
+  const p1 = clients.get(p1Id);
+  const p2 = clients.get(p2Id);
+
+  if (p1 && p2) {
+    p1.recentPeerProfiles = [p2.profileId, ...p1.recentPeerProfiles].slice(0, 3);
+    p2.recentPeerProfiles = [p1.profileId, ...p2.recentPeerProfiles].slice(0, 3);
+  }
+
   for (const participantId of room.participants) {
     const member = clients.get(participantId);
     if (!member) continue;
+
+    const otherId = participantId === p1Id ? p2Id : p1Id;
+    const other = clients.get(otherId);
+
+    if (participantId !== initiatorSocketId && other) {
+      member.lastPeerContext = {
+        peerProfileId: other.profileId,
+        peerIpHash: other.ipHash,
+        recentMessages: [...room.recentMessages],
+        endedAt: Date.now(),
+      };
+    } else {
+      member.lastPeerContext = null;
+    }
+
     member.roomId = null;
     member.status = 'idle';
 
@@ -172,7 +286,6 @@ function closeRoom(roomId: string, initiatorSocketId: string | null, reason: 'le
     }
   }
 
-  // Wipe volatile message history immediately
   room.recentMessages.length = 0;
   broadcastStats();
 }
@@ -183,9 +296,7 @@ function isLanguageCompatible(a: MatchLanguage, b: MatchLanguage): boolean {
 }
 
 function isRegionCompatible(a: MatchRegion, b: MatchRegion): boolean {
-  if (a === 'bangladesh' && b !== 'bangladesh') return false;
-  if (b === 'bangladesh' && a !== 'bangladesh') return false;
-  return true;
+  return a === b;
 }
 
 function tryMatchFromQueue(seeker: ClientSession): boolean {
@@ -198,7 +309,12 @@ function tryMatchFromQueue(seeker: ClientSession): boolean {
     if (!candidate || candidate.ws.readyState !== WebSocket.OPEN || candidate.status !== 'searching') {
       continue;
     }
-    if (seeker.blockedProfiles.has(candidate.profileId) || candidate.blockedProfiles.has(seeker.profileId)) {
+    if (
+      seeker.blockedProfiles.has(candidate.profileId) ||
+      candidate.blockedProfiles.has(seeker.profileId) ||
+      seeker.blockedIpHashes.has(candidate.ipHash) ||
+      candidate.blockedIpHashes.has(seeker.ipHash)
+    ) {
       continue;
     }
     if (!isRegionCompatible(seeker.preferences.region, candidate.preferences.region)) {
@@ -208,16 +324,16 @@ function tryMatchFromQueue(seeker: ClientSession): boolean {
       continue;
     }
 
-    let score = 0;
+    let score = 10;
     const shared = seeker.preferences.interests.filter((tag) =>
       candidate.preferences.interests.includes(tag)
     );
-    score += shared.length * 10;
+    score += shared.length * 15;
     if (seeker.preferences.language === candidate.preferences.language) {
-      score += 3;
+      score += 4;
     }
-    if (seeker.preferences.region === candidate.preferences.region) {
-      score += 2;
+    if (seeker.recentPeerProfiles[0] === candidate.profileId) {
+      score -= 5;
     }
 
     if (score > bestScore) {
@@ -233,6 +349,9 @@ function tryMatchFromQueue(seeker: ClientSession): boolean {
   removeFromQueue(seeker.socketId);
   removeFromQueue(bestCandidate.socketId);
 
+  seeker.lastPeerContext = null;
+  bestCandidate.lastPeerContext = null;
+
   const sharedInterests = seeker.preferences.interests.filter((tag) =>
     bestCandidate!.preferences.interests.includes(tag)
   );
@@ -246,10 +365,9 @@ function tryMatchFromQueue(seeker: ClientSession): boolean {
       [bestCandidate.socketId]: 0,
     },
     recentMessages: [],
-    friendRequestedBy: new Set<string>(),
-    friendUnlocked: false,
     sharedInterests,
     isFriendRoom: false,
+    friendUnlocked: false,
     createdAt: Date.now(),
   };
 
@@ -266,7 +384,7 @@ function tryMatchFromQueue(seeker: ClientSession): boolean {
     peerLanguage: bestCandidate.preferences.language,
     sharedInterests,
     isFriendRoom: false,
-    unlockThreshold: FRIEND_UNLOCK_THRESHOLD,
+    unlockThreshold: UNLOCK_THRESHOLD,
   });
 
   sendJson(bestCandidate.ws, {
@@ -276,7 +394,7 @@ function tryMatchFromQueue(seeker: ClientSession): boolean {
     peerLanguage: seeker.preferences.language,
     sharedInterests,
     isFriendRoom: false,
-    unlockThreshold: FRIEND_UNLOCK_THRESHOLD,
+    unlockThreshold: UNLOCK_THRESHOLD,
   });
 
   broadcastStats();
@@ -286,6 +404,13 @@ function tryMatchFromQueue(seeker: ClientSession): boolean {
 function findPeerSocket(room: ChatRoom, mySocketId: string): ClientSession | null {
   const peerId = room.participants[0] === mySocketId ? room.participants[1] : room.participants[0];
   return clients.get(peerId) ?? null;
+}
+
+function pruneExpiredReports(): void {
+  const now = Date.now();
+  while (moderationReports.length > 0 && moderationReports[0].expiresAt <= now) {
+    moderationReports.shift();
+  }
 }
 
 async function startServer(): Promise<void> {
@@ -304,11 +429,15 @@ async function startServer(): Promise<void> {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     const socketId = crypto.randomUUID();
+    const ipHash = hashIp(req);
+    const challengeNonce = createChallengeNonce();
+
     const session: ClientSession = {
       socketId,
       profileId: socketId,
+      ipHash,
       ws,
       status: 'idle',
       roomId: null,
@@ -317,14 +446,24 @@ async function startServer(): Promise<void> {
         language: 'any',
         interests: [],
       },
-      watchedFriends: new Set<string>(),
       blockedProfiles: new Set<string>(),
-      joinedQueueAt: 0,
+      blockedIpHashes: new Set<string>(),
+      friendIds: new Set<string>(),
+      recentPeerProfiles: [],
+      queueJoinTimestamps: [],
       recentSendTimestamps: [],
+      recentTexts: [],
+      challengeNonce,
+      lastPeerContext: null,
     };
 
     clients.set(socketId, session);
-    sendJson(ws, { type: 'session:ready', socketId });
+    sendJson(ws, {
+      type: 'session:ready',
+      socketId,
+      challengeNonce,
+      challengeDifficulty: CHALLENGE_DIFFICULTY_PREFIX.length,
+    });
     broadcastStats();
 
     ws.on('message', (rawData) => {
@@ -339,7 +478,6 @@ async function startServer(): Promise<void> {
 
       switch (eventType) {
         case 'hello': {
-          const prevProfileId = session.profileId;
           if (typeof data.profileId === 'string' && data.profileId.trim().length >= 8) {
             session.profileId = data.profileId.trim().slice(0, 64);
           }
@@ -350,31 +488,81 @@ async function startServer(): Promise<void> {
               }
             }
           }
-          if (prevProfileId !== session.profileId) {
-            notifyWatchersOfProfile(prevProfileId);
-            notifyWatchersOfProfile(session.profileId);
-          }
           sendJson(ws, getStatsPayload());
+          broadcastFriendStatuses();
           break;
         }
 
         case 'friends:sync': {
-          session.watchedFriends.clear();
+          session.friendIds.clear();
           if (Array.isArray(data.friendIds)) {
             for (const id of data.friendIds) {
               if (typeof id === 'string' && id.trim()) {
-                session.watchedFriends.add(id.trim().slice(0, 64));
+                session.friendIds.add(id.trim().slice(0, 64));
               }
             }
           }
-          sendFriendStatuses(session);
+          sendFriendStatusTo(session, getOnlineProfileIds());
           break;
         }
 
         case 'queue:join': {
+          const now = Date.now();
+
+          if (!verifyChallenge(session.challengeNonce, data.challengeSolution)) {
+            const nextNonce = createChallengeNonce();
+            session.challengeNonce = nextNonce;
+            sendJson(ws, {
+              type: 'queue:rate_limited',
+              challengeNonce: nextNonce,
+              message: 'Security verification refreshed. Please try again.',
+            });
+            return;
+          }
+
+          const nextNonce = createChallengeNonce();
+          session.challengeNonce = nextNonce;
+          sendJson(ws, { type: 'session:challenge', challengeNonce: nextNonce });
+
+          session.queueJoinTimestamps = session.queueJoinTimestamps.filter((ts) => now - ts < 20000);
+          const lastJoin = session.queueJoinTimestamps[session.queueJoinTimestamps.length - 1] ?? 0;
+          if (now - lastJoin < 1500) {
+            sendJson(ws, {
+              type: 'queue:rate_limited',
+              message: 'Please wait a moment before matching again.',
+            });
+            return;
+          }
+          if (session.queueJoinTimestamps.length >= 6) {
+            const waitSec = Math.max(
+              1,
+              Math.ceil((20000 - (now - session.queueJoinTimestamps[0])) / 1000)
+            );
+            sendJson(ws, {
+              type: 'queue:rate_limited',
+              message: `Too many match requests. Please wait ${waitSec}s before trying again.`,
+            });
+            return;
+          }
+
+          const ipHistory = (ipQueueHistory.get(session.ipHash) ?? []).filter(
+            (ts) => now - ts < 60000
+          );
+          if (ipHistory.length >= 20) {
+            sendJson(ws, {
+              type: 'queue:rate_limited',
+              message: 'Rate limit reached. Please wait a minute before starting a new chat.',
+            });
+            return;
+          }
+          ipHistory.push(now);
+          ipQueueHistory.set(session.ipHash, ipHistory);
+          session.queueJoinTimestamps.push(now);
+
           if (session.roomId) {
             closeRoom(session.roomId, session.socketId, 'left');
           }
+          session.lastPeerContext = null;
           removeFromQueue(session.socketId);
 
           const region: MatchRegion = data.region === 'bangladesh' ? 'bangladesh' : 'worldwide';
@@ -384,7 +572,6 @@ async function startServer(): Promise<void> {
 
           session.preferences = { region, language, interests };
           session.status = 'searching';
-          session.joinedQueueAt = Date.now();
 
           if (!tryMatchFromQueue(session)) {
             waitingQueue.push(session.socketId);
@@ -414,65 +601,83 @@ async function startServer(): Promise<void> {
           const room = rooms.get(session.roomId);
           if (!room) return;
 
-          const text = typeof data.text === 'string' ? data.text.trim() : '';
-          if (!text || text.length > 2000) return;
+          const rawText = typeof data.text === 'string' ? data.text.trim() : '';
+          if (!rawText || rawText.length > 2000) return;
 
-          // Anti-flood rate limit: max 6 messages in 3 seconds
           const now = Date.now();
-          session.recentSendTimestamps = session.recentSendTimestamps.filter((ts) => now - ts < 3000);
-          if (session.recentSendTimestamps.length >= 6) {
+          session.recentSendTimestamps = session.recentSendTimestamps.filter(
+            (ts) => now - ts < 60000
+          );
+          const last3s = session.recentSendTimestamps.filter((ts) => now - ts < 3000);
+          if (last3s.length >= 5 || session.recentSendTimestamps.length >= 25) {
             sendJson(ws, {
               type: 'chat:error',
               message: 'You are sending messages too quickly. Please pause for a moment.',
             });
             return;
           }
+
+          session.recentTexts = session.recentTexts.filter((item) => now - item.at < 10000);
+          const identicalCount = session.recentTexts.filter((item) => item.text === rawText).length;
+          if (identicalCount >= 2) {
+            sendJson(ws, {
+              type: 'chat:error',
+              message: 'Please avoid repeating the exact same message.',
+            });
+            return;
+          }
+
           session.recentSendTimestamps.push(now);
+          session.recentTexts.push({ text: rawText, at: now });
 
           const msgId = typeof data.id === 'string' ? data.id : crypto.randomUUID();
-          room.messageCounts[session.socketId] = (room.messageCounts[session.socketId] || 0) + 1;
+          const { maskedText, wasMasked } = maskContactAndLinks(rawText);
+
+          room.messageCounts[session.socketId] = (room.messageCounts[session.socketId] ?? 0) + 1;
           room.recentMessages.push({
             senderSocketId: session.socketId,
-            text,
+            text: maskedText,
             timestamp: now,
           });
           if (room.recentMessages.length > 10) {
             room.recentMessages.shift();
           }
 
+          sendJson(ws, {
+            type: 'chat:message_ack',
+            id: msgId,
+            text: maskedText,
+            masked: wasMasked,
+            warning: wasMasked ? 'For safety, phone numbers and links are hidden.' : null,
+          });
+
           const peer = findPeerSocket(room, session.socketId);
           if (peer) {
             sendJson(peer.ws, {
               type: 'chat:message',
               id: msgId,
-              text,
+              text: maskedText,
               timestamp: now,
             });
-          }
 
-          // Broadcast progress toward friend unlock
-          const [p1, p2] = room.participants;
-          const p1Count = room.messageCounts[p1] || 0;
-          const p2Count = room.messageCounts[p2] || 0;
-          const newlyUnlocked =
-            !room.friendUnlocked &&
-            !room.isFriendRoom &&
-            p1Count >= FRIEND_UNLOCK_THRESHOLD &&
-            p2Count >= FRIEND_UNLOCK_THRESHOLD;
+            const myCount = room.messageCounts[session.socketId] ?? 0;
+            const peerCount = room.messageCounts[peer.socketId] ?? 0;
+            if (myCount >= UNLOCK_THRESHOLD && peerCount >= UNLOCK_THRESHOLD) {
+              room.friendUnlocked = true;
+            }
 
-          if (newlyUnlocked) {
-            room.friendUnlocked = true;
-          }
-
-          for (const participantId of room.participants) {
-            const member = clients.get(participantId);
-            if (!member) continue;
-            const otherId = participantId === p1 ? p2 : p1;
-            sendJson(member.ws, {
+            sendJson(session.ws, {
               type: 'chat:progress',
-              myCount: room.messageCounts[participantId] || 0,
-              peerCount: room.messageCounts[otherId] || 0,
-              threshold: FRIEND_UNLOCK_THRESHOLD,
+              myCount,
+              peerCount,
+              threshold: UNLOCK_THRESHOLD,
+              friendUnlocked: room.friendUnlocked,
+            });
+            sendJson(peer.ws, {
+              type: 'chat:progress',
+              myCount: peerCount,
+              peerCount: myCount,
+              threshold: UNLOCK_THRESHOLD,
               friendUnlocked: room.friendUnlocked,
             });
           }
@@ -514,7 +719,7 @@ async function startServer(): Promise<void> {
           const room = rooms.get(session.roomId);
           if (!room) return;
           const messageId = typeof data.messageId === 'string' ? data.messageId : '';
-          const emoji = typeof data.emoji === 'string' ? data.emoji.slice(0, 8) : '';
+          const emoji = typeof data.emoji === 'string' ? data.emoji : '';
           const active = Boolean(data.active);
           if (!messageId || !emoji) return;
           const peer = findPeerSocket(room, session.socketId);
@@ -533,27 +738,120 @@ async function startServer(): Promise<void> {
           if (session.roomId) {
             closeRoom(session.roomId, session.socketId, 'left');
           }
+          session.lastPeerContext = null;
           removeFromQueue(session.socketId);
           session.status = 'idle';
+          break;
+        }
+
+        case 'chat:block': {
+          let blockedProfileId: string | null = null;
+
+          if (session.roomId) {
+            const room = rooms.get(session.roomId);
+            const peer = room ? findPeerSocket(room, session.socketId) : null;
+            if (peer) {
+              session.blockedProfiles.add(peer.profileId);
+              session.blockedIpHashes.add(peer.ipHash);
+              blockedProfileId = peer.profileId;
+            }
+            if (room) {
+              closeRoom(room.id, session.socketId, 'blocked');
+            }
+          } else if (
+            session.lastPeerContext &&
+            Date.now() - session.lastPeerContext.endedAt <= POST_CHAT_CONTEXT_TTL_MS
+          ) {
+            session.blockedProfiles.add(session.lastPeerContext.peerProfileId);
+            session.blockedIpHashes.add(session.lastPeerContext.peerIpHash);
+            blockedProfileId = session.lastPeerContext.peerProfileId;
+          }
+
+          session.lastPeerContext = null;
+          sendJson(ws, {
+            type: 'chat:blocked_confirmed',
+            blockedProfileId,
+          });
+          break;
+        }
+
+        case 'chat:report': {
+          const reason =
+            typeof data.reason === 'string' && data.reason.trim()
+              ? data.reason.trim().slice(0, 80)
+              : 'Inappropriate behavior';
+          const details =
+            typeof data.details === 'string' ? data.details.trim().slice(0, 400) : '';
+
+          let reportedPeerId: string | null = null;
+          const now = Date.now();
+          pruneExpiredReports();
+
+          if (session.roomId) {
+            const room = rooms.get(session.roomId);
+            const peer = room ? findPeerSocket(room, session.socketId) : null;
+            if (peer) {
+              session.blockedProfiles.add(peer.profileId);
+              session.blockedIpHashes.add(peer.ipHash);
+              reportedPeerId = peer.profileId;
+              moderationReports.push({
+                id: crypto.randomUUID(),
+                reason,
+                details,
+                reporterProfileId: session.profileId,
+                reportedProfileId: peer.profileId,
+                snapshot: room ? [...room.recentMessages] : [],
+                createdAt: now,
+                expiresAt: now + REPORT_RETENTION_MS,
+              });
+            }
+            if (room) {
+              closeRoom(room.id, session.socketId, 'reported');
+            }
+          } else if (
+            session.lastPeerContext &&
+            now - session.lastPeerContext.endedAt <= POST_CHAT_CONTEXT_TTL_MS
+          ) {
+            session.blockedProfiles.add(session.lastPeerContext.peerProfileId);
+            session.blockedIpHashes.add(session.lastPeerContext.peerIpHash);
+            reportedPeerId = session.lastPeerContext.peerProfileId;
+            moderationReports.push({
+              id: crypto.randomUUID(),
+              reason,
+              details,
+              reporterProfileId: session.profileId,
+              reportedProfileId: session.lastPeerContext.peerProfileId,
+              snapshot: [...session.lastPeerContext.recentMessages],
+              createdAt: now,
+              expiresAt: now + REPORT_RETENTION_MS,
+            });
+          }
+
+          if (moderationReports.length > 500) {
+            moderationReports.shift();
+          }
+
+          session.lastPeerContext = null;
+          sendJson(ws, {
+            type: 'chat:report_submitted',
+            blockedProfileId: reportedPeerId,
+          });
           break;
         }
 
         case 'friend:request': {
           if (!session.roomId) return;
           const room = rooms.get(session.roomId);
-          if (!room || !room.friendUnlocked || room.isFriendRoom) return;
+          if (!room) return;
           const peer = findPeerSocket(room, session.socketId);
           if (!peer) return;
-
-          room.friendRequestedBy.add(session.socketId);
-          const alias =
+          const fromAlias =
             typeof data.alias === 'string' && data.alias.trim()
               ? data.alias.trim().slice(0, 24)
-              : 'Friendly Stranger';
-
+              : 'Stranger';
           sendJson(peer.ws, {
             type: 'friend:incoming',
-            fromAlias: alias,
+            fromAlias,
           });
           break;
         }
@@ -564,27 +862,27 @@ async function startServer(): Promise<void> {
           if (!room) return;
           const peer = findPeerSocket(room, session.socketId);
           if (!peer) return;
-
           const accept = Boolean(data.accept);
+          if (!accept) {
+            sendJson(peer.ws, { type: 'friend:declined' });
+            return;
+          }
           const myAlias =
             typeof data.myAlias === 'string' && data.myAlias.trim()
               ? data.myAlias.trim().slice(0, 24)
               : 'Friendly Stranger';
-          const requesterAlias =
+          const peerAlias =
             typeof data.peerAlias === 'string' && data.peerAlias.trim()
               ? data.peerAlias.trim().slice(0, 24)
               : 'Friendly Stranger';
 
-          if (!accept) {
-            room.friendRequestedBy.delete(peer.socketId);
-            sendJson(peer.ws, { type: 'friend:declined' });
-            return;
-          }
+          session.friendIds.add(peer.profileId);
+          peer.friendIds.add(session.profileId);
 
           sendJson(session.ws, {
             type: 'friend:confirmed',
             peerProfileId: peer.profileId,
-            peerAlias: requesterAlias,
+            peerAlias,
             peerRegion: peer.preferences.region,
           });
           sendJson(peer.ws, {
@@ -593,82 +891,65 @@ async function startServer(): Promise<void> {
             peerAlias: myAlias,
             peerRegion: session.preferences.region,
           });
+          broadcastFriendStatuses();
           break;
         }
 
         case 'friend:invite': {
           const targetProfileId =
             typeof data.targetProfileId === 'string' ? data.targetProfileId.trim() : '';
-          if (!targetProfileId || targetProfileId === session.profileId) return;
-
-          let targetSession: ClientSession | null = null;
-          for (const candidate of clients.values()) {
-            if (
-              candidate.profileId === targetProfileId &&
-              candidate.ws.readyState === WebSocket.OPEN &&
-              candidate.status === 'idle'
-            ) {
-              targetSession = candidate;
-              break;
-            }
-          }
-
-          if (!targetSession) {
-            sendJson(ws, {
-              type: 'friend:invite_unavailable',
-              targetProfileId,
-            });
-            return;
-          }
-
-          const inviteId = crypto.randomUUID();
           const fromAlias =
             typeof data.fromAlias === 'string' && data.fromAlias.trim()
               ? data.fromAlias.trim().slice(0, 24)
               : 'Saved Friend';
+          if (!targetProfileId) return;
 
+          const targetClient = Array.from(clients.values()).find(
+            (c) =>
+              c.profileId === targetProfileId &&
+              c.ws.readyState === WebSocket.OPEN &&
+              c.status === 'idle'
+          );
+          if (!targetClient) {
+            sendJson(ws, { type: 'friend:invite_unavailable' });
+            return;
+          }
+          const inviteId = crypto.randomUUID();
           pendingInvites.set(inviteId, {
-            inviteId,
+            id: inviteId,
             fromSocketId: session.socketId,
             fromProfileId: session.profileId,
             fromAlias,
             targetProfileId,
             createdAt: Date.now(),
           });
-
-          sendJson(targetSession.ws, {
+          sendJson(targetClient.ws, {
             type: 'friend:invite_received',
             inviteId,
             fromProfileId: session.profileId,
             fromAlias,
           });
-          sendJson(ws, {
-            type: 'friend:invite_sent',
-            targetProfileId,
-          });
+          sendJson(ws, { type: 'friend:invite_sent' });
           break;
         }
 
         case 'friend:invite_respond': {
           const inviteId = typeof data.inviteId === 'string' ? data.inviteId : '';
+          const accept = Boolean(data.accept);
+          const myAlias =
+            typeof data.myAlias === 'string' && data.myAlias.trim()
+              ? data.myAlias.trim().slice(0, 24)
+              : 'Saved Friend';
           const invite = pendingInvites.get(inviteId);
           if (!invite) return;
           pendingInvites.delete(inviteId);
 
           const inviter = clients.get(invite.fromSocketId);
           if (!inviter || inviter.ws.readyState !== WebSocket.OPEN) {
-            sendJson(ws, {
-              type: 'chat:error',
-              message: 'Your friend went offline before the invite could connect.',
-            });
             return;
           }
-
-          if (!data.accept) {
-            sendJson(inviter.ws, {
-              type: 'friend:invite_declined',
-              targetProfileId: invite.targetProfileId,
-            });
+          if (!accept) {
+            sendJson(inviter.ws, { type: 'friend:invite_declined' });
             return;
           }
 
@@ -686,23 +967,16 @@ async function startServer(): Promise<void> {
               [session.socketId]: 0,
             },
             recentMessages: [],
-            friendRequestedBy: new Set<string>(),
-            friendUnlocked: true,
             sharedInterests: [],
             isFriendRoom: true,
+            friendUnlocked: true,
             createdAt: Date.now(),
           };
           rooms.set(roomId, room);
-
           inviter.status = 'chatting';
           inviter.roomId = roomId;
           session.status = 'chatting';
           session.roomId = roomId;
-
-          const responderAlias =
-            typeof data.myAlias === 'string' && data.myAlias.trim()
-              ? data.myAlias.trim().slice(0, 24)
-              : 'Saved Friend';
 
           sendJson(inviter.ws, {
             type: 'match:found',
@@ -711,10 +985,9 @@ async function startServer(): Promise<void> {
             peerLanguage: session.preferences.language,
             sharedInterests: [],
             isFriendRoom: true,
-            friendAlias: responderAlias,
-            unlockThreshold: FRIEND_UNLOCK_THRESHOLD,
+            friendAlias: myAlias,
+            unlockThreshold: UNLOCK_THRESHOLD,
           });
-
           sendJson(session.ws, {
             type: 'match:found',
             roomId,
@@ -723,48 +996,9 @@ async function startServer(): Promise<void> {
             sharedInterests: [],
             isFriendRoom: true,
             friendAlias: invite.fromAlias,
-            unlockThreshold: FRIEND_UNLOCK_THRESHOLD,
+            unlockThreshold: UNLOCK_THRESHOLD,
           });
-
           broadcastStats();
-          break;
-        }
-
-        case 'chat:report': {
-          if (!session.roomId) return;
-          const room = rooms.get(session.roomId);
-          if (!room) return;
-          const peer = findPeerSocket(room, session.socketId);
-
-          const reason =
-            typeof data.reason === 'string' && data.reason.trim()
-              ? data.reason.trim().slice(0, 80)
-              : 'Inappropriate behavior';
-          const details =
-            typeof data.details === 'string' ? data.details.trim().slice(0, 400) : '';
-
-          if (peer) {
-            session.blockedProfiles.add(peer.profileId);
-            moderationReports.push({
-              id: crypto.randomUUID(),
-              reason,
-              details,
-              reporterProfileId: session.profileId,
-              reportedProfileId: peer.profileId,
-              snapshot: [...room.recentMessages],
-              createdAt: Date.now(),
-            });
-            if (moderationReports.length > 200) {
-              moderationReports.shift();
-            }
-          }
-
-          const reportedPeerId = peer?.profileId ?? null;
-          closeRoom(room.id, session.socketId, 'reported');
-          sendJson(ws, {
-            type: 'chat:report_submitted',
-            blockedProfileId: reportedPeerId,
-          });
           break;
         }
 
@@ -778,10 +1012,10 @@ async function startServer(): Promise<void> {
       if (session.roomId) {
         closeRoom(session.roomId, session.socketId, 'disconnected');
       }
-      const leftProfileId = session.profileId;
+      session.lastPeerContext = null;
       clients.delete(session.socketId);
-      notifyWatchersOfProfile(leftProfileId);
       broadcastStats();
+      broadcastFriendStatuses();
     });
   });
 

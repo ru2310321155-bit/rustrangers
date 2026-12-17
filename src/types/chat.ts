@@ -1,6 +1,7 @@
 export type MatchRegion = 'worldwide' | 'bangladesh';
 export type MatchLanguage = 'any' | 'en' | 'bn';
 export type ChatPhase = 'lobby' | 'searching' | 'chatting' | 'ended';
+export type AppPage = 'chat' | 'privacy' | 'terms' | 'help' | 'safety';
 
 export interface MatchPreferences {
   region: MatchRegion;
@@ -14,14 +15,8 @@ export interface ChatMessage {
   text: string;
   timestamp: number;
   seen?: boolean;
+  masked?: boolean;
   reactions?: Record<string, { count: number; mine: boolean }>;
-}
-
-export interface SavedFriend {
-  profileId: string;
-  alias: string;
-  addedAt: number;
-  lastRegion?: MatchRegion;
 }
 
 export interface ServerStats {
@@ -30,18 +25,25 @@ export interface ServerStats {
   waitingCount: number;
 }
 
-export interface IncomingFriendInvite {
-  inviteId: string;
-  fromProfileId: string;
-  fromAlias: string;
-}
-
 export interface MatchInfo {
   roomId: string;
   peerRegion: MatchRegion;
   peerLanguage: MatchLanguage;
   sharedInterests: string[];
-  isFriendRoom: boolean;
+  isFriendRoom?: boolean;
   friendAlias?: string;
-  unlockThreshold: number;
+  unlockThreshold?: number;
+}
+
+export interface SavedFriend {
+  profileId: string;
+  alias: string;
+  addedAt: number;
+  lastRegion: MatchRegion;
+}
+
+export interface IncomingFriendInvite {
+  inviteId: string;
+  fromProfileId: string;
+  fromAlias: string;
 }
