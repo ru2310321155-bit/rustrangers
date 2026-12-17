@@ -129,8 +129,8 @@ export function LobbyView({
         </div>
       </section>
 
-      {/* Full-Width 4-Column Metrics & Architecture Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-y border-zinc-200 dark:border-zinc-800 py-8">
+      {/* Full-Width 3-Column Metrics & Architecture Strip */}
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-6 border-y border-zinc-200 dark:border-zinc-800 py-8">
         <div className="space-y-1">
           <span className="text-xs text-zinc-500 dark:text-zinc-400">Online Right Now</span>
           <p className="font-mono tabular-nums text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
@@ -145,14 +145,6 @@ export function LobbyView({
             {stats.waitingCount}
           </p>
           <p className="text-xs text-zinc-600 dark:text-zinc-400">Ready to match instantly</p>
-        </div>
-
-        <div className="space-y-1">
-          <span className="text-xs text-zinc-500 dark:text-zinc-400">Message Storage</span>
-          <p className="font-mono tabular-nums text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-            0 sec
-          </p>
-          <p className="text-xs text-zinc-600 dark:text-zinc-400">Wiped when you disconnect</p>
         </div>
 
         <div className="space-y-1">
